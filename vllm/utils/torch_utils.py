@@ -899,9 +899,14 @@ class LayerName(OpaqueBase):  # type: ignore[misc]
 
 
 if HAS_OPAQUE_TYPE:
+    import inspect
+
     from torch._library.opaque_object import register_opaque_type
 
-    register_opaque_type(LayerName, typ="value", hoist=True)
+    if "hoist" in inspect.signature(register_opaque_type).parameters:
+        register_opaque_type(LayerName, typ="value", hoist=True)
+    else:
+        register_opaque_type(LayerName, typ="value")
 
 # On torch >= 2.11 (with VLLM_USE_LAYERNAME enabled), custom op
 # layer_name parameters use LayerName; otherwise they remain plain str.

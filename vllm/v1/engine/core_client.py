@@ -166,6 +166,15 @@ class EngineCoreClient(ABC):
     def is_sleeping(self) -> bool:
         raise NotImplementedError
 
+    def suspend(self, timeout_ms: int = 30000, level: int = 1) -> None:
+        raise NotImplementedError
+
+    def resume(self) -> None:
+        raise NotImplementedError
+
+    def is_suspended(self) -> bool:
+        raise NotImplementedError
+
     def execute_dummy_batch(self) -> None:
         raise NotImplementedError
 
@@ -332,6 +341,16 @@ class InprocClient(EngineCoreClient):
 
     def is_sleeping(self) -> bool:
         return self.engine_core.is_sleeping()
+
+    def suspend(self, timeout_ms: int = 30000, level: int = 1) -> None:
+        result = self.engine_core.suspend(timeout_ms, level)
+        assert result is None
+
+    def resume(self) -> None:
+        self.engine_core.resume()
+
+    def is_suspended(self) -> bool:
+        return self.engine_core.is_suspended()
 
     def execute_dummy_batch(self) -> None:
         self.engine_core.execute_dummy_batch()
@@ -929,6 +948,15 @@ class SyncMPClient(MPClient):
     def is_sleeping(self) -> bool:
         return self.call_utility("is_sleeping")
 
+    def suspend(self, timeout_ms: int = 30000, level: int = 1) -> None:
+        self.call_utility("suspend", timeout_ms, level)
+
+    def resume(self) -> None:
+        self.call_utility("resume")
+
+    def is_suspended(self) -> bool:
+        return self.call_utility("is_suspended")
+
     def execute_dummy_batch(self) -> None:
         self.call_utility("execute_dummy_batch")
 
@@ -1164,6 +1192,15 @@ class AsyncMPClient(MPClient):
 
     async def is_sleeping_async(self) -> bool:
         return await self.call_utility_async("is_sleeping")
+
+    async def suspend_async(self, timeout_ms: int = 30000, level: int = 1) -> None:
+        await self.call_utility_async("suspend", timeout_ms, level)
+
+    async def resume_async(self) -> None:
+        await self.call_utility_async("resume")
+
+    async def is_suspended_async(self) -> bool:
+        return await self.call_utility_async("is_suspended")
 
     async def execute_dummy_batch_async(self) -> None:
         await self.call_utility_async("execute_dummy_batch")

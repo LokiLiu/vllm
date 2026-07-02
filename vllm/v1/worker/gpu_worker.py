@@ -150,6 +150,7 @@ class Worker(WorkerBase):
 
         # Buffers saved before sleep
         self._sleep_saved_buffers: dict[str, torch.Tensor] = {}
+        self._has_host_cache = False
 
         # Weight transfer engine is created in `load_model` once the model
         # is available, since the engine needs a reference to the model.
@@ -227,6 +228,107 @@ class Worker(WorkerBase):
 
         if tags is None or "kv_cache" in tags:
             self.model_runner.post_kv_cache_wake_up()
+
+    def suspend(self, timeout_ms: int = 30000, level: int = 1) -> None:
+        """Suspend GPU state via CuMemAllocator plus CUDA Checkpoint."""
+        import time as _time
+
+        if level not in (1, 2):
+            raise ValueError(f"Invalid suspend level: {level}. Must be 1 or 2.")
+
+        from vllm.device_allocator.cuda_checkpoint import CudaCheckpointer
+
+        free_bytes_before, total_bytes = torch.cuda.mem_get_info()
+        logger.info(
+            "GPU memory before suspend (level=%d): %s used / %s total",
+            level,
+            format_gib(total_bytes - free_bytes_before),
+            format_gib(total_bytes),
+        )
+
+        model = self.model_runner.model
+        self._sleep_saved_buffers = {
+            name: buffer.cpu().clone() for name, buffer in model.named_buffers()
+        }
+
+        allocator = get_mem_allocator_instance()
+        t0 = _time.perf_counter()
+        if level == 1 and self._has_host_cache:
+            allocator.release_gpu_only()
+            logger.info(
+                "Phase 1: CuMemAllocator release_gpu_only(level=%d) in %.3fs",
+                level,
+                _time.perf_counter() - t0,
+            )
+        else:
+            allocator.sleep(offload_tags=("weights",) if level == 1 else tuple())
+            self._has_host_cache = level == 1
+            logger.info(
+                "Phase 1: CuMemAllocator sleep(level=%d) in %.3fs",
+                level,
+                _time.perf_counter() - t0,
+            )
+
+        t1 = _time.perf_counter()
+        self._checkpointer = CudaCheckpointer()
+        self._checkpointer.suspend(timeout_ms=timeout_ms)
+        logger.info(
+            "Phase 2: cuCheckpointProcess in %.3fs",
+            _time.perf_counter() - t1,
+        )
+
+        self._suspend_level = level
+        logger.info(
+            "Hybrid suspend (level=%d) completed in %.3fs total",
+            level,
+            _time.perf_counter() - t0,
+        )
+
+    def resume(self) -> None:
+        """Resume GPU state from CUDA Checkpoint suspension."""
+        import time as _time
+
+        checkpointer = getattr(self, "_checkpointer", None)
+        if checkpointer is None:
+            logger.warning("No checkpoint to resume from.")
+            return
+
+        allocator = get_mem_allocator_instance()
+        t0 = _time.perf_counter()
+
+        checkpointer.resume()
+        self._checkpointer = None
+        t1 = _time.perf_counter()
+        logger.info("Phase 1: cuCheckpointProcess restore in %.3fs", t1 - t0)
+
+        has_weight_backup = any(
+            data.cpu_backup_tensor is not None
+            for data in allocator.pointer_to_data.values()
+            if data.tag in ("weights", "default")
+        )
+        if not has_weight_backup:
+            raise RuntimeError(
+                "No CPU weight backup is available for resume. "
+                "Only level=1 suspend is supported by this BETA path."
+            )
+
+        allocator.wake_up(tags=["weights"], keep_cpu_backup=True)
+        t2 = _time.perf_counter()
+        logger.info("Phase 2: weights H2D restore in %.3fs", t2 - t1)
+
+        allocator.wake_up(tags=["kv_cache"])
+        t3 = _time.perf_counter()
+        logger.info("Phase 3: KV cache remap in %.3fs", t3 - t2)
+
+        if self._sleep_saved_buffers:
+            model = self.model_runner.model
+            for name, buffer in model.named_buffers():
+                if name in self._sleep_saved_buffers:
+                    buffer.data.copy_(self._sleep_saved_buffers[name].data)
+            self._sleep_saved_buffers = {}
+
+        self.model_runner.post_kv_cache_wake_up()
+        logger.info("Hybrid resume completed in %.3fs total", _time.perf_counter() - t0)
 
     def _maybe_get_memory_pool_context(self, tag: str) -> AbstractContextManager:
         if (

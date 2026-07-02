@@ -355,6 +355,38 @@ class Executor(ABC):
         if not self.sleeping_tags:
             self.is_sleeping = False
 
+    def suspend(self, timeout_ms: int = 30000, level: int = 1) -> None:
+        """Suspend all workers via CUDA Checkpoint API."""
+        if self.is_sleeping:
+            logger.warning("Executor is already sleeping, cannot suspend.")
+            return
+        if getattr(self, "_is_suspended", False):
+            logger.warning("Executor is already suspended.")
+            return
+
+        time_before = time.perf_counter()
+        self.collective_rpc("suspend", args=(timeout_ms, level))
+        time_after = time.perf_counter()
+        self._is_suspended = True
+        logger.info("Suspend took %.6f seconds.", time_after - time_before)
+
+    def resume(self) -> None:
+        """Resume all workers from CUDA Checkpoint."""
+        if not getattr(self, "_is_suspended", False):
+            logger.warning("Executor is not suspended.")
+            return
+
+        time_before = time.perf_counter()
+        self.collective_rpc("resume")
+        time_after = time.perf_counter()
+        self._is_suspended = False
+        logger.info("Resume took %.6f seconds.", time_after - time_before)
+
+    @property
+    def is_suspended(self) -> bool:
+        """Whether the executor is in CUDA Checkpoint suspended state."""
+        return getattr(self, "_is_suspended", False)
+
     def reinitialize_distributed(
         self, reconfig_request: ReconfigureDistributedRequest
     ) -> None:

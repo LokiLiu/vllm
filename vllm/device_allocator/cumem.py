@@ -280,7 +280,33 @@ class CuMemAllocator:
         gc.collect()
         torch.cuda.empty_cache()
 
-    def wake_up(self, tags: list[str] | None = None) -> None:
+    def release_gpu_only(
+        self, tags: tuple[str, ...] | str | None = None
+    ) -> None:
+        """Release mapped GPU memory while keeping any host backups intact."""
+        if tags is None:
+            target_tags = None
+        elif isinstance(tags, str):
+            target_tags = (tags,)
+        else:
+            target_tags = tags
+
+        total_bytes = 0
+        for data in self.pointer_to_data.values():
+            if target_tags is None or data.tag in target_tags:
+                total_bytes += data.handle[1]
+                unmap_and_release(data.handle)
+
+        logger.info(
+            "CuMemAllocator: release_gpu_only freed %.2f GiB memory.",
+            total_bytes / 1024**3,
+        )
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    def wake_up(
+        self, tags: list[str] | None = None, keep_cpu_backup: bool = False
+    ) -> None:
         """
         Wake up the allocator from sleep mode.
         All data that is previously offloaded will be loaded back to GPU
@@ -304,7 +330,8 @@ class CuMemAllocator:
                         )
                         cpu_ptr = cpu_backup_tensor.data_ptr()
                         libcudart.cudaMemcpy(ptr, cpu_ptr, size_in_bytes)
-                        data.cpu_backup_tensor = None
+                        if not keep_cpu_backup:
+                            data.cpu_backup_tensor = None
 
     @contextmanager
     def use_memory_pool(self, tag: str | None = None):

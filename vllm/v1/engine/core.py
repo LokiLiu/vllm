@@ -818,6 +818,37 @@ class EngineCore:
         """Check if engine is sleeping at any level."""
         return self.is_scheduler_paused() or self.model_executor.is_sleeping
 
+    def suspend(self, timeout_ms: int = 30000, level: int = 1) -> None | Future:
+        """Suspend engine via CUDA Checkpoint."""
+        pause_future = self.pause_scheduler(mode="wait", clear_cache=True)
+
+        model_executor = self.model_executor
+        if pause_future is None:
+            model_executor.suspend(timeout_ms, level)
+            return None
+
+        future = Future[Any]()
+
+        def pause_complete(f: Future):
+            try:
+                f.result()
+                future.set_result(model_executor.suspend(timeout_ms, level))
+            except Exception as e:
+                future.set_exception(e)
+
+        logger.info("Waiting for in-flight requests to complete before suspend...")
+        pause_future.add_done_callback(pause_complete)
+        return future
+
+    def resume(self) -> None:
+        """Resume engine from CUDA Checkpoint suspension."""
+        self.model_executor.resume()
+        self.resume_scheduler()
+
+    def is_suspended(self) -> bool:
+        """Check if engine is in CUDA Checkpoint suspended state."""
+        return self.model_executor.is_suspended
+
     def execute_dummy_batch(self):
         self.model_executor.execute_dummy_batch()
 

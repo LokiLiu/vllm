@@ -24,6 +24,7 @@
 
 import ctypes
 import functools
+import os
 import platform
 from dataclasses import dataclass
 from typing import Any
@@ -37,6 +38,27 @@ from vllm.platforms import current_platform
 from vllm.utils.nccl import find_nccl_library
 
 logger = init_logger(__name__)
+
+
+def _should_load_nccl_from_global_symbols() -> bool:
+    """Use process-global NCCL symbols when the checkpoint shim is active.
+
+    vLLM's ctypes wrapper normally opens the resolved libnccl path directly.
+    That bypasses LD_PRELOAD interposition, so the NCCL checkpoint shim cannot
+    track communicators created through PyNCCL.  When the shim is preloaded,
+    resolving from the global symbol table lets shim-provided symbols win while
+    unresolved NCCL APIs still come from the real libnccl loaded after it.
+    """
+    override = os.environ.get("VLLM_NCCL_USE_GLOBAL_SYMBOLS", "").strip().lower()
+    if override in ("1", "true", "yes", "on"):
+        return True
+    if override in ("0", "false", "no", "off"):
+        return False
+
+    preload = os.environ.get("LD_PRELOAD", "")
+    if "libnccl-checkpoint-shim" not in preload:
+        return False
+    return bool(os.environ.get("NCCL_CHECKPOINT_KVS_PATH"))
 
 # === export types and functions from nccl to Python ===
 # for the original nccl definition, please check
@@ -328,11 +350,12 @@ class NCCLLibrary:
     path_to_dict_mapping: dict[str, dict[str, Any]] = {}
 
     def __init__(self, so_file: str | None = None):
-        so_file = so_file or find_nccl_library()
+        use_global_symbols = so_file is None and _should_load_nccl_from_global_symbols()
+        so_file = "<process-global>" if use_global_symbols else (so_file or find_nccl_library())
 
         try:
             if so_file not in NCCLLibrary.path_to_dict_mapping:
-                lib = ctypes.CDLL(so_file)
+                lib = ctypes.CDLL(None) if use_global_symbols else ctypes.CDLL(so_file)
                 NCCLLibrary.path_to_library_cache[so_file] = lib
             self.lib = NCCLLibrary.path_to_library_cache[so_file]
         except Exception as e:

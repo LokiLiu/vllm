@@ -945,6 +945,18 @@ class AsyncLLM(EngineClient):
     async def is_sleeping(self) -> bool:
         return await self.engine_core.is_sleeping_async()
 
+    async def suspend(self, timeout_ms: int = 30000, level: int = 1) -> None:
+        await self.engine_core.suspend_async(timeout_ms, level)
+
+    async def resume(self) -> None:
+        await self.engine_core.resume_async()
+
+        if self.logger_manager is not None:
+            self.logger_manager.record_sleep_state(0, 0)
+
+    async def is_suspended(self) -> bool:
+        return await self.engine_core.is_suspended_async()
+
     async def add_lora(self, lora_request: LoRARequest) -> bool:
         """Load a new LoRA adapter into the engine for future requests."""
         return await self.engine_core.add_lora_async(lora_request)
